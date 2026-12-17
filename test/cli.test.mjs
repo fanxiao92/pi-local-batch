@@ -140,3 +140,11 @@ test("Pi sends only matching read lines and the local summary when filtering is 
   assert.match(output,/1 matching lines of 3/)
   assert.doesNotMatch(output,/BEFORE_MARKER|AFTER_MARKER/)
 })
+
+test("Pi skips a conditional read when the first file lacks the marker", async t => {
+  const items = [{ path: "a.txt" }, { path: "b.txt", when: { item: 1, contains: "MISSING_IN_A" } }]
+  const { cwd, output } = await runBatch(t, "read_batch", { items }, { blockWrite: true })
+  assert.match(output, /FIRST_MARKER.*SKIPPED/s)
+  assert.doesNotMatch(output, /BEFORE_MARKER|SECOND_MARKER|AFTER_MARKER/)
+  assert.equal(await readFile(join(cwd, "nested.log"), "utf8"), "read\n")
+})

@@ -1,11 +1,20 @@
 import { reportStats } from "./stats.js"
-import { allowFilters, filterSchema, filterOutput, validateFilter } from "./filter.js"
+import { allowFilters, filterSchema, filterOutput, validateFilter, readBody } from "./filter.js"
 import { mixedTool, names } from "./operations.js"
 
 const item = {
   type: "object", additionalProperties: false, required: ["path"],
   properties: {
     ...(allowFilters ? {filter: filterSchema} : {}),
+    when: {
+      type: "object", additionalProperties: false, required: ["item", "contains"],
+      description: "Read only if an earlier item's original text contains this exact case-sensitive literal. Use negate only for absence in a complete file.",
+      properties: {
+        item: { type: "integer", minimum: 1, maximum: 7, description: "Earlier item number, starting at 1" },
+        contains: { type: "string", minLength: 1, maxLength: 512 },
+        negate: { type: "boolean" }
+      }
+    },
     path: { type: "string", minLength: 1, maxLength: 1024 },
     offset: { type: "integer", minimum: 1, description: "First line (1-based)" },
     limit: { type: "integer", minimum: 1, description: "Number of lines" }
@@ -17,17 +26,37 @@ async function batch(items, ctx, signal) {
     throw new Error("read_batch requires Pi 1.10+ and an available read tool.")
   if (!Array.isArray(items) || !items.length || items.length > 8)
     throw new Error("Expected 1–8 reads.")
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
+    const rule = item.when
+    if (rule !== undefined && (!Number.isInteger(rule?.item) || rule.item < 1 || rule.item > index ||
+        typeof rule.contains !== "string" || !rule.contains.length || rule.contains.length > 512 ||
+        (rule.negate !== undefined && typeof rule.negate !== "boolean")))
+      throw Error("Each when condition needs a literal and a valid earlier item number. Nothing ran.")
     if (!allowFilters && item.filter !== undefined) throw Error("Batch filtering is disabled.")
     validateFilter(item.filter)
   }
   const results = new Array(items.length)
-  let next = 0
+  // Claim ready reads without awaiting between selection and removal. A
+  // backwards-only dependency guarantees that at least one worker can proceed.
+  const waiting = new Set(items.keys())
   async function worker() {
-    while (next < items.length) {
+    while (waiting.size) {
       signal?.throwIfAborted()
-      const i = next++
-      const {filter, ...args} = items[i]
+      const i = [...waiting].find(i => !items[i].when || results[items[i].when.item - 1])
+      if (i === undefined) return
+      waiting.delete(i)
+      const {filter, when, ...args} = items[i]
+      if (when) {
+        const source = results[when.item - 1]
+        const found = source.body?.includes(when.contains)
+        const reason = source.failed || source.skipped ? "Prerequisite unavailable." :
+          !found && source.partial ? "Earlier file incomplete. Inspect missing lines first." :
+          found === Boolean(when.negate) ? "Condition not met." : undefined
+        if (reason) {
+          results[i] = { skipped: true, text: reason }
+          continue
+        }
+      }
       try {
         const { result, isError } = await ctx.executeTool("read", { ...args }, { signal })
         const blocks = result.content
@@ -35,7 +64,10 @@ async function batch(items, ctx, signal) {
         const text = nonText ? "Non-text result. Use read directly." : blocks.map(b => b.text).join("\n")
         const failed = !!(isError || result.isError || nonText)
         const filtered = !failed && filter ? filterOutput(text, filter, args.offset) : undefined
-        results[i] = { failed, text: filtered?.text ?? text, filtered }
+        const body = readBody(text)
+        const partial = body !== text || args.offset > 1 || result.details?.truncation?.truncated ||
+          result.details?.truncation?.firstLineExceedsLimit
+        results[i] = { failed, text: filtered?.text ?? text, filtered, body, partial }
       } catch {
         results[i] = { failed: true, text: "Read failed. Check the path and access." }
       }
@@ -44,10 +76,11 @@ async function batch(items, ctx, signal) {
   }
   await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker))
   const failed = results.filter(r => r.failed).length
+  const skipped = results.filter(r => r.skipped).length
   const text = results.map((r, i) =>
-    "[" + (i + 1) + (r.failed ? " ERROR" : " OK") + "] " + JSON.stringify(items[i]) + "\n" + r.text
+    "[" + (i + 1) + (r.skipped ? " SKIPPED" : r.failed ? " ERROR" : " OK") + "] " + JSON.stringify(items[i]) + "\n" + r.text
   ).join("\n\n")
-  const details = { requested: items.length, failed }
+  const details = { requested: items.length, failed, skipped }
   for (const {filtered} of results) {
     if (!filtered) continue
     details.filterBytes ??= {before:0, after:0}
@@ -76,10 +109,11 @@ export default function localBatch(pi) {
   pi.registerTool(mixedTool(disabled))
   pi.registerTool({
     name: "read_batch", label: "Batch read",
-    description: "Group 2–8 necessary independent text reads. Supply path and optional offset/limit for each. All native text results are returned in order. Use read for images.",
+    description: "Group necessary text reads with path and optional offset/limit. Use when for an exact local condition on an earlier file. If deciding whether to read B requires understanding A, read A alone first. Use read for images.",
     promptSnippet: "Read several files or line ranges locally in one round trip",
     promptGuidelines: [
       "Batch only reads you already know are needed. If reading A might make B unnecessary, read A alone first and decide afterward. Do not prefetch speculative files. Request targeted ranges for large files.",
+      "Only use when for known literal conditions. A skipped read returns no file content. Do not infer absence from a partial read.",
       "When codemode is enabled, group independent local searches and checks in one script and return only relevant evidence. Use bounded local polling for read-only status checks. Keep dependent steps and side effects ordered. Never replay successful writes."
     ],
     parameters: {

@@ -25,6 +25,12 @@ export function validateFilter(filter) {
 // Keep them visible even when the search has no hits.
 const noticePattern = /(?:^|\r?\n\r?\n)(\[(?:Showing lines (\d+)-\d+ of \d+|Showing last .+? of line (\d+)|\d+ more lines in file\. Use offset=|Line \d+ is .+?, exceeds ).*\])\s*$/
 
+// Use only the returned body to evaluate a condition, never Pi's footer.
+export function readBody(text) {
+  const notice = noticePattern.exec(text)
+  return notice ? text.slice(0, notice.index) : text
+}
+
 export function filterOutput(text, filter, offset = 1) {
   const before = Buffer.byteLength(text)
   if (filter === undefined) return { text, before, after: before }

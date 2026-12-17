@@ -45,7 +45,9 @@ export function reportStats(ctx) {
     }
     if (m.toolName === "read_batch" && count(details.requested) && details.requested <= 8 &&
         count(details.failed) && details.failed <= details.requested) {
-      attempted = details.requested
+      const omitted = count(details.skipped) && details.skipped <= details.requested - details.failed ? details.skipped : 0
+      skipped += omitted
+      attempted = details.requested - omitted
       ok += attempted - details.failed
       failed += details.failed
       byTool.set("read", byTool.get("read") + attempted)

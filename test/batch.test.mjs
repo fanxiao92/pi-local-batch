@@ -14,6 +14,52 @@ const run = (paths, executeTool, signal, tools = [{ name: "read" }]) =>
   tool.execute("test", {items: paths.map(path => ({path}))}, signal, undefined, { tools, executeTool })
 const ok = text => ({ isError: false, result: { content: [{type: "text", text}] } })
 
+function conditional(items, read) {
+  return tool.execute("test", {items}, undefined, undefined,
+    {tools:[{name:"read"}], executeTool: async (_, args) => read(args)})
+}
+
+test("conditional reads wait for their own prerequisite, skipped branches perform no I/O", async () => {
+  const seen = []
+  const items = [
+    {path:"A"},
+    {path:"B", when:{item:1,contains:"include B"}},
+    {path:"C", when:{item:1,contains:"include C"}},
+    {path:"D", when:{item:3,contains:"anything",negate:true}},
+    {path:"E", when:{item:1,contains:"include E",negate:true}}
+  ]
+  const result = await conditional(items, async args => {
+    seen.push(args)
+    return ok(args.path === "A" ? "include B" : args.path)
+  })
+  assert.deepEqual(seen,[{path:"A"},{path:"B"},{path:"E"}])
+  assert.equal(result.details.skipped,2)
+  assert.match(result.content[0].text,/2 OK.*3 SKIPPED.*4 SKIPPED.*5 OK/s)
+})
+
+test("a failed or partial read never proves absence, and a footer cannot trigger a read", async () => {
+  for (const source of [
+    {...ok("missing"),isError:true},
+    ok("head\n\n[13 more lines in file. Use offset=42 to continue.]"),
+    {...ok("part"),result:{...ok("part").result,details:{truncation:{truncated:true}}}}
+  ]) {
+    const seen = []
+    const r = await conditional([{path:"A"},
+      {path:"B",when:{item:1,contains:"offset=42"}},
+      {path:"C",when:{item:1,contains:"needle",negate:true}}
+    ], async ({path}) => { seen.push(path); return source })
+    assert.deepEqual(seen,["A"])
+    assert.equal(r.details.skipped,2)
+  }
+})
+
+test("reject forward or circular dependencies before starting any reads", async () => {
+  let count = 0
+  await assert.rejects(conditional([{path:"A"}, {path:"B",when:{item:2,contains:"loop"}}],
+    () => { count++; return ok("x") }), /earlier item/)
+  assert.equal(count,0)
+})
+
 test("preserves order, limits concurrency, and reports denied reads independently", async () => {
   let running = 0, max = 0
   const result = await run(["a","b","c","d","e"], async (name, {path}) => {

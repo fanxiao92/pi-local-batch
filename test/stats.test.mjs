@@ -7,6 +7,13 @@ const context = messages => ({
 })
 const result = (toolName, details, extra) => ({role:"toolResult", toolName, details, ...extra})
 
+test("conditional reads that never ran do not inflate saved round trips", () => {
+  const text = reportStats(context([result("read_batch",{requested:3,failed:0,skipped:2})]))
+  assert.match(text,/成功 1 · 失败 0 · 跳过 2/)
+  assert.match(text,/read 1 · bash 0/)
+  assert.match(text,/少 0 个工具回合/)
+})
+
 test("counts attempted operations once and excludes skipped dependencies from estimated savings", () => {
   const branch = context([
     {role:"assistant", content:[{type:"toolCall", id:"mixed", name:"batch", arguments:{
