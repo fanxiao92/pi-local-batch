@@ -1,6 +1,10 @@
 {
   "name": "pi-local-batch",
   "version": "0.2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fanxiao92/pi-local-batch.git"
+  },
   "description": "Batch local reads, shell commands and file changes using Pi's native tool checks.",
   "type": "module",
   "keywords": [

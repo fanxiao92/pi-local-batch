@@ -4,6 +4,16 @@
 
 ## 安装
 
+在终端执行以下命令，全局安装 GitHub 版本。
+
+```sh
+pi install git:github.com/fanxiao92/pi-local-batch
+```
+
+启动 Pi 后输入 `/local-batch` 查看工具状态。已安装本地版本的用户请只保留一个来源，避免重复注册工具。
+
+### 离线安装
+
 将包解压到固定位置，在上一级目录运行 `pi install ./pi-local-batch`，保留这个目录。已有会话输入 `/reload`，再执行 `/local-batch` 查看状态。移除时用 `pi list` 找到安装路径，运行 `pi remove <安装路径>`。单次禁用可用 `pi --exclude-tools batch,read_batch`。
 
 ## 混合批量执行 0.2.0
