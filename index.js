@@ -1,3 +1,4 @@
+import { reportStats } from "./stats.js"
 import { filterSchema, filterOutput, validateFilter } from "./filter.js"
 import { mixedTool, names } from "./operations.js"
 
@@ -99,9 +100,10 @@ export default function localBatch(pi) {
   })
 
   pi.registerCommand("local-batch", {
-    description: "Batch status, code, or on/off [read|bash|edit|write] for this session",
+    description: "Batch status, stats, code, or on/off [read|bash|edit|write] for this session",
     async handler(args, ctx) {
       const [mode, name, extra] = args.trim().split(/\s+/)
+      if (mode === "stats") return ctx.ui.notify(reportStats(ctx), "info")
       if (mode === "off" || mode === "on") {
         if (extra || (name && !names.includes(name))) return ctx.ui.notify("Use read, bash, edit or write", "warning")
         for (const n of name ? [name] : names) {

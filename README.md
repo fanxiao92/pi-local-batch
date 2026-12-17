@@ -53,7 +53,9 @@ pi install git:github.com/fanxiao92/pi-local-batch
 - `/local-batch code` 在当前会话开启 Pi 内置 codemode。适合本地筛选、汇总和有超时的状态检查。脚本可调用 Pi 允许的其他工具，包括已启用的写入工具。仅需批量阅读时无需开启。要在启动时启用，使用 `pi --tools +codemode`。
 - 如需测试源码，运行 `node --test test/*.test.mjs`。CLI 测试默认使用 Pi 的用户安装目录，也可设置 PI_TEST_CLI 指定 cli.js。测试仅使用本地模拟服务。
 
-## 本地过滤
+## 统计与本地过滤
+
+输入 `/local-batch stats` 查看当前会话分支的合批、单独调用、批内成功/失败/跳过、预计少用的工具回合和过滤前后字节。重载后可回看已有记录。估算按执行项逐个调用计算，不等于实测减少的 HTTP 请求数。过滤字节量按 UTF-8 正文计算，在整批长度裁剪之前。统计仅在本地按需展示。
 
 ```json
 {"items":[{"path":"app.log","filter":{"contains":"timeout","context":1,"maxLines":20}},{"path":"server.log","filter":{"contains":"error"}}]}
