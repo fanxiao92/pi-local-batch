@@ -1,0 +1,85 @@
+const item = {
+  type: "object", additionalProperties: false, required: ["path"],
+  properties: {
+    path: { type: "string", minLength: 1, maxLength: 1024 },
+    offset: { type: "integer", minimum: 1, description: "First line (1-based)" },
+    limit: { type: "integer", minimum: 1, description: "Number of lines" }
+  }
+}
+
+function clip(text, budget) {
+  if (text.length <= budget) return text
+  let end = text.lastIndexOf("\n", budget)
+  if (end < budget / 2) end = budget
+  if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--
+  return text.slice(0, end) + "\n[Batch output clipped. Request a narrower line range.]"
+}
+
+async function batch(items, ctx, signal) {
+  if (!ctx?.executeTool || !ctx.tools.some(t => t.name === "read"))
+    throw new Error("read_batch requires Pi 1.10+ and an available read tool.")
+  if (!Array.isArray(items) || !items.length || items.length > 8)
+    throw new Error("Expected 1–8 reads.")
+  const results = new Array(items.length)
+  const budget = Math.floor(32000 / items.length)
+  let next = 0
+  async function worker() {
+    while (next < items.length) {
+      signal?.throwIfAborted()
+      const i = next++
+      const args = items[i]
+      try {
+        const { result, isError } = await ctx.executeTool("read", { ...args }, { signal })
+        const blocks = result.content
+        const nonText = blocks.some(b => b.type !== "text")
+        const text = nonText ? "Non-text result. Use read directly." : blocks.map(b => b.text).join("\n")
+        results[i] = { failed: isError || nonText, text: clip(text, budget) }
+      } catch {
+        results[i] = { failed: true, text: "Read failed. Check the path and access." }
+      }
+      signal?.throwIfAborted()
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker))
+  const failed = results.filter(r => r.failed).length
+  const text = results.map((r, i) =>
+    "[" + (i + 1) + (r.failed ? " ERROR" : " OK") + "] " + JSON.stringify(items[i]) + "\n" + r.text
+  ).join("\n\n")
+  return { content: [{ type: "text", text }], details: { requested: items.length, failed } }
+}
+
+export default function localBatch(pi) {
+  pi.registerTool({
+    name: "read_batch", label: "Batch read",
+    description: "Prefer this for 2–8 independent text reads, including disjoint ranges of one file. Supply items with path, optional offset and limit. Returns one ordered result. Use read for images.",
+    promptSnippet: "Read several files or line ranges locally in one round trip",
+    promptGuidelines: [
+      "When read is available, collect known independent text reads into one read_batch instead of issuing consecutive read calls. Merge adjacent ranges, request only relevant lines and retry only missing parts.",
+      "When codemode is enabled, group independent local searches and checks in one script and return only relevant evidence. Use bounded local polling for read-only status checks. Keep dependent steps and side effects ordered. Never replay successful writes."
+    ],
+    parameters: {
+      type: "object", additionalProperties: false, required: ["items"],
+      properties: { items: { type: "array", minItems: 1, maxItems: 8, items: item } }
+    },
+    reachesTools: () => ["read"],
+    async execute(_id, { items }, signal, _update, ctx) {
+      return batch(items, ctx, signal)
+    }
+  })
+
+  pi.registerCommand("local-batch", {
+    description: "Check batching or enable native codemode for this session (/local-batch code)",
+    async handler(args, ctx) {
+      const active = () => pi.getActiveTools()
+      if (args.trim() === "code" && !active().includes("codemode")) {
+        if (!active().includes("read_batch") || !active().includes("read"))
+          return ctx.ui.notify("Enable read and read_batch first.", "warning")
+        pi.setActiveTools([...active(), "codemode"])
+      }
+      const tools = active()
+      const ready = tools.includes("read_batch") && tools.includes("read")
+      ctx.ui.notify("read_batch " + (ready ? "ON" : "OFF") + " · codemode " +
+        (tools.includes("codemode") ? "ON" : "OFF") + " · 8 reads/batch · 4 workers", "info")
+    }
+  })
+}

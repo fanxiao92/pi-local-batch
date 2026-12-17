@@ -1,0 +1,58 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import register from "../index.js"
+
+let tool, command
+const active = ["read", "read_batch", "edit"]
+register({
+  registerTool(t) { tool = t },
+  registerCommand(name, c) { command = c },
+  getActiveTools() { return [...active] },
+  setActiveTools(tools) { active.splice(0, active.length, ...tools) }
+})
+const run = (paths, executeTool, signal, tools = [{ name: "read" }]) =>
+  tool.execute("test", {items: paths.map(path => ({path}))}, signal, undefined, { tools, executeTool })
+const ok = text => ({ isError: false, result: { content: [{type: "text", text}] } })
+
+test("preserves order, limits concurrency, and reports denied reads independently", async () => {
+  let running = 0, max = 0
+  const result = await run(["a","b","c","d","e"], async (name, {path}) => {
+    assert.equal(name, "read")
+    max = Math.max(max, ++running)
+    await new Promise(resolve => setTimeout(resolve, path === "a" ? 20 : 1))
+    running--
+    return path === "b" ? {...ok("blocked"), isError:true} : ok("file-" + path)
+  })
+  assert.equal(max, 4)
+  assert.equal(result.details.failed, 1)
+  assert.match(result.content[0].text, /file-a.*2 ERROR.*blocked.*file-c.*file-e/s)
+})
+test("does not bypass disabled read or process oversized batches", async () => {
+  let calls = 0
+  const call = () => { calls++ }
+  await assert.rejects(run(["a"], call, undefined, []), /available read/)
+  await assert.rejects(run(Array(9).fill("a"), call), /1–8/)
+  assert.equal(calls, 0)
+})
+test("cancellation stops the remaining queue", async () => {
+  const ac = new AbortController()
+  let count = 0
+  await assert.rejects(run(Array(8).fill("a"), async () => {
+    count++
+    ac.abort()
+    return ok("x")
+  }, ac.signal), { name: "AbortError" })
+  assert.equal(count, 1)
+})
+test("one large file cannot crowd out another result", async () => {
+  const r = await run(["a","b"], async (_, {path}) => ok(path === "a" ? "x".repeat(90000) : "end marker"))
+  assert.match(r.content[0].text, /clipped.*end marker/s)
+  assert.ok(r.content[0].text.length < 17000)
+})
+test("codemode is opt-in and preserves selected tools", async () => {
+  const ctx = {ui: { notify() {} }}
+  await command.handler("", ctx)
+  assert.deepEqual(active, ["read","read_batch","edit"])
+  await command.handler("code", ctx)
+  assert.deepEqual(active, ["read","read_batch","edit","codemode"])
+})

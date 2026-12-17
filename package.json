@@ -1,0 +1,21 @@
+{
+  "name": "pi-local-batch",
+  "version": "0.1.0",
+  "description": "Batch independent text reads locally using Pi's native tool checks.",
+  "type": "module",
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "files": [
+    "index.js",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
