@@ -52,6 +52,20 @@ async function batch(items, ctx, signal) {
 
 export default function localBatch(pi) {
   const disabled = new Set()
+  // Remember only tools this command actually removed. An "on" must not
+  // override the user's CLI exclusions or re-enable unrelated tools.
+  const removed = new Set()
+  function syncTools() {
+    const active = new Set(pi.getActiveTools())
+    for (const [tool, allowed] of [
+      ["read_batch", !disabled.has("read") && active.has("read")],
+      ["batch", names.some(name => active.has(name) && !disabled.has(name))]
+    ]) {
+      if (!allowed && active.delete(tool)) removed.add(tool)
+      if (allowed && removed.delete(tool)) active.add(tool)
+    }
+    pi.setActiveTools([...active])
+  }
   pi.registerTool(mixedTool(disabled))
   pi.registerTool({
     name: "read_batch", label: "Batch read",
@@ -82,6 +96,7 @@ export default function localBatch(pi) {
           if (mode === "off") disabled.add(n)
           else disabled.delete(n)
         }
+        syncTools()
       }
       const active = () => pi.getActiveTools()
       if (args.trim() === "code" && !active().includes("codemode")) {
@@ -94,7 +109,8 @@ export default function localBatch(pi) {
       const ready = tools.includes("read_batch") && enabled.includes("read")
       ctx.ui.notify("batch: " + (tools.includes("batch") && enabled.length ? enabled.join(", ") : "OFF") +
         " · read_batch " + (ready ? "ON" : "OFF") + " · codemode " +
-        (tools.includes("codemode") ? "ON" : "OFF") + " · 8 reads/batch · 4 workers", "info")
+        (tools.includes("codemode") ? "ON" : "OFF") +
+        (ready || (tools.includes("batch") && enabled.length) ? " · 8 operations/batch · 4 workers" : ""), "info")
     }
   })
 }

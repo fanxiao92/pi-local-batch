@@ -117,6 +117,12 @@ async function runOne({tool, args, overwrite}, ctx, signal, budget) {
 export function mixedTool(disabled) {
   return {
     name: "batch", label: "Local batch", parameters, executionMode: "sequential",
+    prepareLoadout({ callable }) {
+      const allowed = names.filter(name => !disabled.has(name) && callable.some(t => t.name === name))
+      if (allowed.length === names.length) return
+      return { descriptions: { batch: "Submit 1–8 operations as {tool,args} using native arguments. Only these tools are available in this batch: " +
+        allowed.join(", ") + ". Stop on failure. Mark only unrelated file mutations independent:true. Full rewrites require overwrite:true." } }
+    },
     description: "Submit 1–8 operations as {tool,args}. Use native read(path,offset?,limit?), bash(command,timeout?), edit(path,edits:[{oldText,newText}]), write(path,content). Ordered stages stop on failure. Reads and simple status queries may overlap. Only mark independent:true on unrelated file mutations. Existing files require overwrite:true on the operation for a full rewrite.",
     promptSnippet: "Run multiple local operations in one round trip",
     promptGuidelines: [

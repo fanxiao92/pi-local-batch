@@ -56,3 +56,27 @@ test("codemode is opt-in and preserves selected tools", async () => {
   await command.handler("code", ctx)
   assert.deepEqual(active, ["read","read_batch","edit","codemode"])
 })
+
+test("off removes both tools, on preserves exclusions and concurrent user changes", async () => {
+  let tools = ["batch", "read_batch", "read", "bash", "codemode"]
+  let toggle
+  const ctx = {ui:{notify(){}}}
+  register({
+    registerTool() {},
+    registerCommand(_, c) { toggle = arg => c.handler(arg, ctx) },
+    getActiveTools: () => [...tools],
+    setActiveTools: next => { tools = next }
+  })
+  await toggle("off")
+  await toggle("off")
+  assert.deepEqual(tools, ["read","bash","codemode"])
+  tools.push("edit")
+  await toggle("on bash")
+  assert.deepEqual(tools, ["read","bash","codemode","edit","batch"])
+  await toggle("on")
+  assert.ok(tools.includes("read_batch"))
+  tools = tools.filter(t => t !== "batch")
+  await toggle("off")
+  await toggle("on")
+  assert.ok(!tools.includes("batch"))
+})

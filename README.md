@@ -16,7 +16,13 @@ pi install git:github.com/fanxiao92/pi-local-batch
 
 将包解压到固定位置，在上一级目录运行 `pi install ./pi-local-batch`，保留这个目录。已有会话输入 `/reload`，再执行 `/local-batch` 查看状态。移除时用 `pi list` 找到安装路径，运行 `pi remove <安装路径>`。单次禁用可用 `pi --exclude-tools batch,read_batch`。
 
-## 混合批量执行 0.2.0
+## 开关与对照测试
+
+在空闲会话中输入 `/local-batch off`。从 0.2.1 起会从下一轮工具列表中移除 batch 和 read_batch，同时移除随工具附带的合批指引。`/local-batch on` 只恢复由本命令关闭的工具。单独关闭某一类时，其他类型仍可通过 batch 调用。原生 bash 可以在一条命令中执行多项操作。
+
+旧消息内的调用记录不会消失。比较两种模式时，请使用两个全新会话，对照组以 `pi --exclude-tools batch,read_batch,codemode` 启动，实验组以 `pi --exclude-tools codemode` 启动。保持目录、模型、思考档位与问题一致，问题中不要指定工具。分别记录总时长、工具回合、失败次数与回答完整性。单次对照不代表稳定提速比例。
+
+## 混合批量执行
 
 模型可以在一次 batch 调用里安排 1–8 项已知操作，所有结果按输入顺序一次回传。每项经过 Pi 当前工具检查，依赖尚未知的结果时应拆批。示例在新文件上演示执行顺序。
 
