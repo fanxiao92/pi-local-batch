@@ -4,7 +4,25 @@
 
 ## 安装
 
-将包解压到固定位置，在上一级目录运行 `pi install ./pi-local-batch`，保留这个目录。已有会话输入 `/reload`，再执行 `/local-batch` 查看状态。移除时用 `pi list` 找到安装路径，运行 `pi remove <安装路径>`。单次禁用可用 `pi --exclude-tools read_batch`。
+将包解压到固定位置，在上一级目录运行 `pi install ./pi-local-batch`，保留这个目录。已有会话输入 `/reload`，再执行 `/local-batch` 查看状态。移除时用 `pi list` 找到安装路径，运行 `pi remove <安装路径>`。单次禁用可用 `pi --exclude-tools batch,read_batch`。
+
+## 混合批量执行 0.2.0
+
+模型可以在一次 batch 调用里安排 1–8 项已知操作，所有结果按输入顺序一次回传。每项经过 Pi 当前工具检查，依赖尚未知的结果时应拆批。示例在新文件上演示执行顺序。
+
+```json
+{"operations":[
+  {"tool":"write","args":{"path":"example.txt","content":"one"}},
+  {"tool":"edit","args":{"path":"example.txt","edits":[{"oldText":"one","newText":"two"}]}},
+  {"tool":"bash","args":{"command":"git status --short","timeout":30}},
+  {"tool":"read","args":{"path":"example.txt"}}
+],"timeout":120}
+```
+
+- 默认顺序执行。相邻 read 和少数完整匹配的查询（pwd、whoami、git status、git diff 等）可同时运行，最多 4 项。其他命令包括组合命令、构建、部署均串行。每条 bash 独立执行，目录和环境不跨调用继承。
+- 不同文件的相邻 edit/write 在各操作上声明 `independent:true` 后可并行。同文件按顺序执行。使用普通相对路径或本机绝对路径。write 默认拒绝已有文件，整文件重写须先检查内容并在操作上指定 `overwrite:true`。这是调用前的存在性检查，无法锁定外部进程。修改局部内容优先 edit。
+- 任何失败都会停止后续阶段，已经并行启动的同组任务可完成。OK、ERROR、SKIPPED 分别表示成功、失败、未执行。取消或超时会向工具发出取消信号，等待工具响应。默认整批 300 秒，上限 1800 秒。已执行的动作不会自动重试或回滚。中断后先核实文件或命令结果。合批正文约 32000 字符，过长时保留首尾。
+- `/local-batch off write` 关闭本扩展的批量 write，`/local-batch on write` 恢复。也支持 read、bash、edit，省略名称控制全部。开关在当前扩展实例有效，重载重置，不限制原生工具、Codemode 或通过 shell 进行的其他操作。
 
 ## 使用
 

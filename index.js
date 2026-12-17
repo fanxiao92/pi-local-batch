@@ -1,3 +1,5 @@
+import { mixedTool, names } from "./operations.js"
+
 const item = {
   type: "object", additionalProperties: false, required: ["path"],
   properties: {
@@ -49,6 +51,8 @@ async function batch(items, ctx, signal) {
 }
 
 export default function localBatch(pi) {
+  const disabled = new Set()
+  pi.registerTool(mixedTool(disabled))
   pi.registerTool({
     name: "read_batch", label: "Batch read",
     description: "Prefer this for 2–8 independent text reads, including disjoint ranges of one file. Supply items with path, optional offset and limit. Returns one ordered result. Use read for images.",
@@ -63,13 +67,22 @@ export default function localBatch(pi) {
     },
     reachesTools: () => ["read"],
     async execute(_id, { items }, signal, _update, ctx) {
+      if (disabled.has("read")) throw Error("Read batching disabled.")
       return batch(items, ctx, signal)
     }
   })
 
   pi.registerCommand("local-batch", {
-    description: "Check batching or enable native codemode for this session (/local-batch code)",
+    description: "Batch status, code, or on/off [read|bash|edit|write] for this session",
     async handler(args, ctx) {
+      const [mode, name, extra] = args.trim().split(/\s+/)
+      if (mode === "off" || mode === "on") {
+        if (extra || (name && !names.includes(name))) return ctx.ui.notify("Use read, bash, edit or write", "warning")
+        for (const n of name ? [name] : names) {
+          if (mode === "off") disabled.add(n)
+          else disabled.delete(n)
+        }
+      }
       const active = () => pi.getActiveTools()
       if (args.trim() === "code" && !active().includes("codemode")) {
         if (!active().includes("read_batch") || !active().includes("read"))
@@ -77,8 +90,10 @@ export default function localBatch(pi) {
         pi.setActiveTools([...active(), "codemode"])
       }
       const tools = active()
-      const ready = tools.includes("read_batch") && tools.includes("read")
-      ctx.ui.notify("read_batch " + (ready ? "ON" : "OFF") + " · codemode " +
+      const enabled = names.filter(n => tools.includes(n) && !disabled.has(n))
+      const ready = tools.includes("read_batch") && enabled.includes("read")
+      ctx.ui.notify("batch: " + (tools.includes("batch") && enabled.length ? enabled.join(", ") : "OFF") +
+        " · read_batch " + (ready ? "ON" : "OFF") + " · codemode " +
         (tools.includes("codemode") ? "ON" : "OFF") + " · 8 reads/batch · 4 workers", "info")
     }
   })

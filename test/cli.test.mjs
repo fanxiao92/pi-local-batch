@@ -17,12 +17,25 @@ async function piCli() {
   return join(install, "releases", version, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")
 }
 
-test("Pi loads the package and returns two local reads in one tool message", async t => {
+async function runBatch(t, name, args, blockWrite = false) {
   const cli = await piCli()
   const cwd = await mkdtemp(join(tmpdir(), "pi-batch-test-"))
   t.after(() => rm(cwd, { recursive: true, force: true }))
   const agent = join(cwd, "agent")
   await mkdir(agent)
+  if (blockWrite) {
+    await mkdir(join(agent, "extensions"))
+    await writeFile(join(agent, "extensions", "guard.ts"), `
+      import { appendFileSync } from "node:fs"
+      export default function guard(pi) {
+        pi.on("tool_call", event => {
+          if (!event.parentToolCallId) return
+          appendFileSync("nested.log", event.toolName + "\\n")
+          if (event.toolName === "write") return { block: true, reason: "FIXTURE_DENIED" }
+        })
+      }
+    `)
+  }
   await writeFile(join(cwd, "a.txt"), "FIRST_MARKER")
   await writeFile(join(cwd, "b.txt"), "BEFORE_MARKER\nSECOND_MARKER\nAFTER_MARKER")
   const requests = []
@@ -38,9 +51,8 @@ test("Pi loads the package and returns two local reads in one tool message", asy
       choices: [{ index: 0, delta, finish_reason }]
     }) + "\n\n")
     if (requests.length === 1) {
-      const items = [{ path: "a.txt" }, { path: "b.txt", offset: 2, limit: 1 }]
       send({ role: "assistant", tool_calls: [{ index: 0, id: "call_batch", type: "function",
-        function: { name: "read_batch", arguments: JSON.stringify({ items }) } }] })
+        function: { name, arguments: JSON.stringify(args) } }] })
       send({}, "tool_calls")
     } else {
       send({ role: "assistant", content: "BATCH_DONE" })
@@ -61,7 +73,7 @@ test("Pi loads the package and returns two local reads in one tool message", asy
   const execution = promisify(execFile)(process.execPath, [
     cli, "--agent-dir", agent, "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes",
     "--no-context-files", "--no-approve", "--no-session", "--provider", "fixture", "--model", "batch-test",
-    "--print", "Read both fixtures."
+    "--print", "Run the fixture batch."
   ], { cwd, windowsHide: true, timeout: 35000, env: {
     ...process.env, PI_CODING_AGENT_DIR: agent, PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1", NO_PROXY: "127.0.0.1"
   } })
@@ -69,12 +81,38 @@ test("Pi loads the package and returns two local reads in one tool message", asy
   const { stdout } = await execution
   assert.match(stdout, /BATCH_DONE/)
   assert.equal(requests.length, 2)
-  assert.ok(requests[0].tools.some(tool => tool.function?.name === "read_batch"))
+  assert.ok(requests[0].tools.some(tool => tool.function?.name === name))
   const results = requests[1].messages.filter(m => m.role === "tool")
   assert.equal(results.length, 1)
   assert.equal(results[0].tool_call_id, "call_batch")
-  const output = JSON.stringify(results[0].content)
+  return { cwd, output: JSON.stringify(results[0].content) }
+}
+
+test("Pi loads the package and returns two local reads in one tool message", async t => {
+  const items = [{ path: "a.txt" }, { path: "b.txt", offset: 2, limit: 1 }]
+  const { output } = await runBatch(t, "read_batch", { items })
   assert.match(output, /FIRST_MARKER/)
   assert.match(output, /SECOND_MARKER/)
   assert.doesNotMatch(output, /BEFORE_MARKER|AFTER_MARKER/)
+})
+
+const operations = [
+  { tool: "write", args: { path: "new.txt", content: "foo" } },
+  { tool: "edit", args: { path: "new.txt", edits: [{ oldText: "foo", newText: "bar" }] } },
+  { tool: "bash", args: { command: "echo SHELL_OK" } },
+  { tool: "read", args: { path: "new.txt" } }
+]
+
+test("Pi writes, edits, runs bash and reads back the result in one tool message", async t => {
+  const { cwd, output } = await runBatch(t, "batch", { operations })
+  assert.equal(await readFile(join(cwd, "new.txt"), "utf8"), "bar")
+  assert.match(output, /SHELL_OK.*bar/s)
+})
+
+test("Pi's nested tool_call hook can deny a write and prevent dependent execution", async t => {
+  const { cwd, output } = await runBatch(t, "batch", { operations: operations.slice(0, 2) }, true)
+  assert.match(output, /FIXTURE_DENIED/)
+  assert.match(output, /SKIPPED/)
+  assert.equal(await readFile(join(cwd, "nested.log"), "utf8"), "write\n")
+  await assert.rejects(readFile(join(cwd, "new.txt")), { code: "ENOENT" })
 })
