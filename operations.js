@@ -1,5 +1,6 @@
 import { lstat, realpath } from "node:fs/promises"
 import { resolve, dirname, basename } from "node:path"
+import { filterSchema, filterOutput, validateFilter } from "./filter.js"
 
 export const names = ["read", "bash", "edit", "write"]
 const string = { type: "string" }
@@ -18,6 +19,7 @@ const operation = {
   properties: {
     tool: { type: "string", enum: names },
     args: { type: "object", additionalProperties: false, properties },
+    filter: filterSchema,
     independent: { type: "boolean", description: "Group adjacent independent file mutations only when order does not matter." },
     overwrite: { type: "boolean", description: "Only for an intentional, previously inspected full file rewrite." }
   }
@@ -32,7 +34,9 @@ const parameters = {
 
 function validate(operations, ctx, disabled) {
   if (!operations.length || operations.length > 8) throw Error("Expected 1–8 operations.")
-  for (const {tool, args, overwrite} of operations) {
+  for (const {tool, args, overwrite, filter} of operations) {
+    validateFilter(filter)
+    if (filter && tool !== "read" && tool !== "bash") throw Error("Only read and bash support filter. Nothing ran.")
     if (!names.includes(tool) || disabled.has(tool) || !ctx.tools.some(t => t.name === tool))
       throw Error(tool + " unavailable for batching. Nothing ran.")
     const allowed = { read: ["path","offset","limit"], edit: ["path","edits"],
@@ -95,7 +99,7 @@ async function width(ops, start, cwd) {
   return n || 1
 }
 
-async function runOne({tool, args, overwrite}, ctx, signal, budget) {
+async function runOne({tool, args, overwrite, filter}, ctx, signal, budget) {
   const error = text => ({ status: "ERROR", text })
   try {
     if (tool === "write") {
@@ -105,10 +109,13 @@ async function runOne({tool, args, overwrite}, ctx, signal, budget) {
     if (signal.aborted) return { status: "SKIPPED", text: "Cancelled before start." }
     const {result, isError} = await ctx.executeTool(tool, {...args}, {signal})
     if (result.content.some(b => b.type !== "text")) return error("Non-text result. Inspect separately.")
-    const output = result.content.map(b => b.text).join("\n")
+    const failed = isError || result.isError || result.structuredContent?.exit_code
+    const raw = result.content.map(b => b.text).join("\n")
+    const filtered = filter && !failed ? filterOutput(raw, filter, args.offset) : undefined
+    const output = filtered?.text ?? raw
     const text = output.length <= budget ? output :
       output.slice(0, budget / 2) + "\n[clipped]\n" + output.slice(-budget / 2)
-    return {status: isError || result.isError || result.structuredContent?.exit_code ? "ERROR" : "OK", text}
+    return {status: failed ? "ERROR" : "OK", text, filtered}
   } catch {
     return error("Check path, permissions and actual state before continuing.")
   }
@@ -126,6 +133,7 @@ export function mixedTool(disabled) {
     description: "Submit 1–8 operations as {tool,args}. Use native read(path,offset?,limit?), bash(command,timeout?), edit(path,edits:[{oldText,newText}]), write(path,content). Ordered stages stop on failure. Reads and simple status queries may overlap. Only mark independent:true on unrelated file mutations. Existing files require overwrite:true on the operation for a full rewrite.",
     promptSnippet: "Run multiple local operations in one round trip",
     promptGuidelines: [
+      "For focused searches in verbose read/bash output, set filter: {contains, context?, maxLines?} beside args. Filtering only covers the returned range.",
       "Prefer batch for known sequences of enabled local tools, including independent shell checks, edits and verification. Never guess later arguments that depend on unseen results. Use edit for targeted changes. Inspect files before overwriting. After failure or interruption verify actual state and never replay successful operations."
     ],
     reachesTools: input => Array.isArray(input.operations) ? input.operations.map(op => op?.tool).filter(t => names.includes(t)) : [],
@@ -148,7 +156,14 @@ export function mixedTool(disabled) {
       const text = results.map((r, i) => "[" + (i+1) + " " + r.status + "] " + operations[i].tool + "\n" + r.text).join("\n\n")
       const reason = deadline.aborted ? "TIMEOUT" : stop.aborted ? "CANCELLED" : statuses.includes("ERROR") ? "FAILED" : ""
       const note = reason ? reason + ". Check actual state before continuing. No rollback or automatic retry.\n" : ""
-      return { content: [{type:"text", text: note + text}], details: {statuses, reason}, isError: Boolean(reason) }
+      const details = {statuses, reason}
+      for (const {filtered} of results) {
+        if (!filtered) continue
+        details.filterBytes ??= { before: 0, after: 0 }
+        details.filterBytes.before += filtered.before
+        details.filterBytes.after += filtered.after
+      }
+      return { content: [{type:"text", text: note + text}], details, isError: Boolean(reason) }
     }
   }
 }

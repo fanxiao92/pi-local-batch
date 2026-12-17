@@ -1,8 +1,10 @@
+import { filterSchema, filterOutput, validateFilter } from "./filter.js"
 import { mixedTool, names } from "./operations.js"
 
 const item = {
   type: "object", additionalProperties: false, required: ["path"],
   properties: {
+    filter: filterSchema,
     path: { type: "string", minLength: 1, maxLength: 1024 },
     offset: { type: "integer", minimum: 1, description: "First line (1-based)" },
     limit: { type: "integer", minimum: 1, description: "Number of lines" }
@@ -22,6 +24,7 @@ async function batch(items, ctx, signal) {
     throw new Error("read_batch requires Pi 1.10+ and an available read tool.")
   if (!Array.isArray(items) || !items.length || items.length > 8)
     throw new Error("Expected 1–8 reads.")
+  for (const item of items) validateFilter(item.filter)
   const results = new Array(items.length)
   const budget = Math.floor(32000 / items.length)
   let next = 0
@@ -29,13 +32,15 @@ async function batch(items, ctx, signal) {
     while (next < items.length) {
       signal?.throwIfAborted()
       const i = next++
-      const args = items[i]
+      const {filter, ...args} = items[i]
       try {
         const { result, isError } = await ctx.executeTool("read", { ...args }, { signal })
         const blocks = result.content
         const nonText = blocks.some(b => b.type !== "text")
         const text = nonText ? "Non-text result. Use read directly." : blocks.map(b => b.text).join("\n")
-        results[i] = { failed: isError || nonText, text: clip(text, budget) }
+        const failed = !!(isError || result.isError || nonText)
+        const filtered = !failed && filter ? filterOutput(text, filter, args.offset) : undefined
+        results[i] = { failed, text: clip(filtered?.text ?? text, budget), filtered }
       } catch {
         results[i] = { failed: true, text: "Read failed. Check the path and access." }
       }
@@ -47,7 +52,14 @@ async function batch(items, ctx, signal) {
   const text = results.map((r, i) =>
     "[" + (i + 1) + (r.failed ? " ERROR" : " OK") + "] " + JSON.stringify(items[i]) + "\n" + r.text
   ).join("\n\n")
-  return { content: [{ type: "text", text }], details: { requested: items.length, failed } }
+  const details = { requested: items.length, failed }
+  for (const {filtered} of results) {
+    if (!filtered) continue
+    details.filterBytes ??= {before:0, after:0}
+    details.filterBytes.before += filtered.before
+    details.filterBytes.after += filtered.after
+  }
+  return { content: [{ type: "text", text }], details }
 }
 
 export default function localBatch(pi) {
@@ -69,7 +81,7 @@ export default function localBatch(pi) {
   pi.registerTool(mixedTool(disabled))
   pi.registerTool({
     name: "read_batch", label: "Batch read",
-    description: "Prefer this for 2–8 independent text reads, including disjoint ranges of one file. Supply items with path, optional offset and limit. Returns one ordered result. Use read for images.",
+    description: "Prefer this for 2–8 independent text reads, including disjoint ranges of one file. Supply items with path, optional offset, limit and filter:{contains,context?,maxLines?} for local line search. Use filter for large files when looking for known terms. Returns one ordered result. Use read for images.",
     promptSnippet: "Read several files or line ranges locally in one round trip",
     promptGuidelines: [
       "When read is available, collect known independent text reads into one read_batch instead of issuing consecutive read calls. Merge adjacent ranges, request only relevant lines and retry only missing parts.",

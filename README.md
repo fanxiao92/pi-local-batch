@@ -52,3 +52,11 @@ pi install git:github.com/fanxiao92/pi-local-batch
 - 正文共约 32,000 个 UTF-16 单元，按项均分，另有标题和截断标记。图片请用 read。只重试失败或被截断的片段。远端仍会收到选中的文本。
 - `/local-batch code` 在当前会话开启 Pi 内置 codemode。适合本地筛选、汇总和有超时的状态检查。脚本可调用 Pi 允许的其他工具，包括已启用的写入工具。仅需批量阅读时无需开启。要在启动时启用，使用 `pi --tools +codemode`。
 - 如需测试源码，运行 `node --test test/*.test.mjs`。CLI 测试默认使用 Pi 的用户安装目录，也可设置 PI_TEST_CLI 指定 cli.js。测试仅使用本地模拟服务。
+
+## 本地过滤
+
+```json
+{"items":[{"path":"app.log","filter":{"contains":"timeout","context":1,"maxLines":20}},{"path":"server.log","filter":{"contains":"error"}}]}
+```
+
+在 read_batch 的每项或 batch 的 read/bash 操作上设置 filter（与 args 同级）。关键词按不区分大小写的字面量匹配，context 默认 0、最多 5，maxLines 默认 40、最多 200。仅返回命中摘要、行号、选中行和截断提示。搜索范围是原生工具已返回的片段。错误输出不过滤。未设置 filter 时保留原有结果。

@@ -116,3 +116,11 @@ test("Pi's nested tool_call hook can deny a write and prevent dependent executio
   assert.equal(await readFile(join(cwd, "nested.log"), "utf8"), "write\n")
   await assert.rejects(readFile(join(cwd, "new.txt")), { code: "ENOENT" })
 })
+
+test("Pi sends only matching read lines and the local summary",async t=>{
+  const items=[{path:"a.txt"},{path:"b.txt",filter:{contains:"second_marker"}}]
+  const {output}=await runBatch(t,"read_batch",{items})
+  assert.match(output,/2: SECOND_MARKER/)
+  assert.match(output,/1 matching lines of 3/)
+  assert.doesNotMatch(output,/BEFORE_MARKER|AFTER_MARKER/)
+})
