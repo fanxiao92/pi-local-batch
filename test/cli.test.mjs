@@ -17,7 +17,7 @@ async function piCli() {
   return join(install, "releases", version, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")
 }
 
-async function runBatch(t, name, args, blockWrite = false) {
+async function runBatch(t, name, args, { blockWrite = false, filtering = false, first = "FIRST_MARKER" } = {}) {
   const cli = await piCli()
   const cwd = await mkdtemp(join(tmpdir(), "pi-batch-test-"))
   t.after(() => rm(cwd, { recursive: true, force: true }))
@@ -36,7 +36,7 @@ async function runBatch(t, name, args, blockWrite = false) {
       }
     `)
   }
-  await writeFile(join(cwd, "a.txt"), "FIRST_MARKER")
+  await writeFile(join(cwd, "a.txt"), first)
   await writeFile(join(cwd, "b.txt"), "BEFORE_MARKER\nSECOND_MARKER\nAFTER_MARKER")
   const requests = []
   const server = createServer(async (req, res) => {
@@ -75,13 +75,20 @@ async function runBatch(t, name, args, blockWrite = false) {
     "--no-context-files", "--no-approve", "--no-session", "--provider", "fixture", "--model", "batch-test",
     "--print", "Run the fixture batch."
   ], { cwd, windowsHide: true, timeout: 35000, env: {
-    ...process.env, PI_CODING_AGENT_DIR: agent, PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1", NO_PROXY: "127.0.0.1"
+    ...process.env, PI_CODING_AGENT_DIR: agent, PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1", NO_PROXY: "127.0.0.1",
+    PI_LOCAL_BATCH_FILTER: filtering ? "1" : "0"
   } })
   execution.child.stdin.end()
   const { stdout } = await execution
   assert.match(stdout, /BATCH_DONE/)
   assert.equal(requests.length, 2)
   assert.ok(requests[0].tools.some(tool => tool.function?.name === name))
+  for (const toolName of ["batch", "read_batch"]) {
+    const tool = requests[0].tools.find(t => t.function?.name === toolName)
+    assert.ok(tool)
+    const list = toolName === "batch" ? "operations" : "items"
+    assert.equal(Object.hasOwn(tool.function.parameters.properties[list].items.properties, "filter"), filtering)
+  }
   const results = requests[1].messages.filter(m => m.role === "tool")
   assert.equal(results.length, 1)
   assert.equal(results[0].tool_call_id, "call_batch")
@@ -110,16 +117,25 @@ test("Pi writes, edits, runs bash and reads back the result in one tool message"
 })
 
 test("Pi's nested tool_call hook can deny a write and prevent dependent execution", async t => {
-  const { cwd, output } = await runBatch(t, "batch", { operations: operations.slice(0, 2) }, true)
+  const { cwd, output } = await runBatch(t, "batch", { operations: operations.slice(0, 2) }, { blockWrite: true })
   assert.match(output, /FIXTURE_DENIED/)
   assert.match(output, /SKIPPED/)
   assert.equal(await readFile(join(cwd, "nested.log"), "utf8"), "write\n")
   await assert.rejects(readFile(join(cwd, "new.txt")), { code: "ENOENT" })
 })
 
-test("Pi sends only matching read lines and the local summary",async t=>{
+test("Pi preserves a 40,000-character read and a second file range in one tool message", async t => {
+  const first = "0123456789".repeat(4000)
+  const items = [{ path: "a.txt" }, { path: "b.txt", offset: 2, limit: 1 }]
+  const { output } = await runBatch(t, "read_batch", { items }, { first })
+  assert.ok(output.includes(first))
+  assert.match(output, /SECOND_MARKER/)
+  assert.doesNotMatch(output, /BEFORE_MARKER|AFTER_MARKER|clipped/)
+})
+
+test("Pi sends only matching read lines and the local summary when filtering is enabled",async t=>{
   const items=[{path:"a.txt"},{path:"b.txt",filter:{contains:"second_marker"}}]
-  const {output}=await runBatch(t,"read_batch",{items})
+  const {output}=await runBatch(t,"read_batch",{items},{filtering:true})
   assert.match(output,/2: SECOND_MARKER/)
   assert.match(output,/1 matching lines of 3/)
   assert.doesNotMatch(output,/BEFORE_MARKER|AFTER_MARKER/)

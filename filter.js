@@ -1,3 +1,6 @@
+// Only the user starting Pi can enable this lossy operation. Omit its
+// declaration entirely in ordinary sessions, including after a reload.
+export const allowFilters = process.env.PI_LOCAL_BATCH_FILTER === "1"
 export const filterSchema = {
   type: "object", additionalProperties: false, required: ["contains"],
   description: "Locally filter successful read/bash output by a case-insensitive literal. Returns counts and numbered lines from the available output only.",
@@ -19,7 +22,7 @@ export function validateFilter(filter) {
 }
 
 // Pi appends these notices outside the returned file range / command output.
-// Keep them visible even when the search has no hits or batch clipping applies.
+// Keep them visible even when the search has no hits.
 const noticePattern = /(?:^|\r?\n\r?\n)(\[(?:Showing lines (\d+)-\d+ of \d+|Showing last .+? of line (\d+)|\d+ more lines in file\. Use offset=|Line \d+ is .+?, exceeds ).*\])\s*$/
 
 export function filterOutput(text, filter, offset = 1) {

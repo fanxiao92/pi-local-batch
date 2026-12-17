@@ -1,6 +1,6 @@
 import { lstat, realpath } from "node:fs/promises"
 import { resolve, dirname, basename } from "node:path"
-import { filterSchema, filterOutput, validateFilter } from "./filter.js"
+import { allowFilters, filterSchema, filterOutput, validateFilter } from "./filter.js"
 
 export const names = ["read", "bash", "edit", "write"]
 const string = { type: "string" }
@@ -19,7 +19,7 @@ const operation = {
   properties: {
     tool: { type: "string", enum: names },
     args: { type: "object", additionalProperties: false, properties },
-    filter: filterSchema,
+    ...(allowFilters ? {filter: filterSchema} : {}),
     independent: { type: "boolean", description: "Group adjacent independent file mutations only when order does not matter." },
     overwrite: { type: "boolean", description: "Only for an intentional, previously inspected full file rewrite." }
   }
@@ -35,6 +35,7 @@ const parameters = {
 function validate(operations, ctx, disabled) {
   if (!operations.length || operations.length > 8) throw Error("Expected 1–8 operations.")
   for (const {tool, args, overwrite, filter} of operations) {
+    if (!allowFilters && filter !== undefined) throw Error("Batch filtering is disabled. Nothing ran.")
     validateFilter(filter)
     if (filter && tool !== "read" && tool !== "bash") throw Error("Only read and bash support filter. Nothing ran.")
     if (!names.includes(tool) || disabled.has(tool) || !ctx.tools.some(t => t.name === tool))
@@ -99,7 +100,7 @@ async function width(ops, start, cwd) {
   return n || 1
 }
 
-async function runOne({tool, args, overwrite, filter}, ctx, signal, budget) {
+async function runOne({tool, args, overwrite, filter}, ctx, signal) {
   const error = text => ({ status: "ERROR", text })
   try {
     if (tool === "write") {
@@ -112,10 +113,7 @@ async function runOne({tool, args, overwrite, filter}, ctx, signal, budget) {
     const failed = isError || result.isError || result.structuredContent?.exit_code
     const raw = result.content.map(b => b.text).join("\n")
     const filtered = filter && !failed ? filterOutput(raw, filter, args.offset) : undefined
-    const output = filtered?.text ?? raw
-    const text = output.length <= budget ? output :
-      output.slice(0, budget / 2) + "\n[clipped]\n" + output.slice(-budget / 2)
-    return {status: failed ? "ERROR" : "OK", text, filtered}
+    return {status: failed ? "ERROR" : "OK", text: filtered?.text ?? raw, filtered}
   } catch {
     return error("Check path, permissions and actual state before continuing.")
   }
@@ -133,8 +131,7 @@ export function mixedTool(disabled) {
     description: "Submit 1–8 operations as {tool,args}. Use native read(path,offset?,limit?), bash(command,timeout?), edit(path,edits:[{oldText,newText}]), write(path,content). Ordered stages stop on failure. Reads and simple status queries may overlap. Only mark independent:true on unrelated file mutations. Existing files require overwrite:true on the operation for a full rewrite.",
     promptSnippet: "Run multiple local operations in one round trip",
     promptGuidelines: [
-      "For focused searches in verbose read/bash output, set filter: {contains, context?, maxLines?} beside args. Filtering only covers the returned range.",
-      "Prefer batch for known sequences of enabled local tools, including independent shell checks, edits and verification. Never guess later arguments that depend on unseen results. Use edit for targeted changes. Inspect files before overwriting. After failure or interruption verify actual state and never replay successful operations."
+      "Batch only necessary operations. If an earlier result determines whether a later action is needed or what its arguments are, stop and inspect that result first. Avoid speculative reads. Use edit for targeted changes. Inspect files before overwriting. After failure or interruption verify actual state and never replay successful operations."
     ],
     reachesTools: input => Array.isArray(input.operations) ? input.operations.map(op => op?.tool).filter(t => names.includes(t)) : [],
     async execute(_id, {operations, timeout = 300}, signal, _update, ctx) {
@@ -146,8 +143,7 @@ export function mixedTool(disabled) {
         const i = results.length
         const n = await width(operations, i, ctx.cwd)
         if (stop.aborted) break
-        const group = await Promise.all(operations.slice(i, i+n).map(op =>
-          runOne(op, ctx, stop, Math.floor(32000 / operations.length))))
+        const group = await Promise.all(operations.slice(i, i+n).map(op => runOne(op, ctx, stop)))
         results.push(...group)
         if (group.some(r => r.status !== "OK")) break
       }

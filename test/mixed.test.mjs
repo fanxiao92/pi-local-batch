@@ -60,3 +60,11 @@ test("deadline signals active tool and stops queue", async () => {
   assert.equal(r.details.reason,"TIMEOUT")
   assert.deepEqual(r.details.statuses,["ERROR","SKIPPED"])
 })
+
+test("native success and failure retain all text including the middle of long output", async () => {
+  const raw = "a".repeat(17500) + "\nEXCEPTION: retry disabled\n" + "b".repeat(17500)
+  const result = await run([bash("first"), bash("second")], async (_, {command}) =>
+    ({result:{content:[{type:"text",text:raw}]}, isError:command==="second"}))
+  assert.deepEqual(result.details.statuses, ["OK","ERROR"])
+  assert.equal(result.content[0].text.split(raw).length, 3)
+})

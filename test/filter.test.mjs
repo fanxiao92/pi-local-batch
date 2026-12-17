@@ -1,7 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { filterOutput } from "../filter.js"
-import { mixedTool, names } from "../operations.js"
+process.env.PI_LOCAL_BATCH_FILTER = "1"
+const { filterOutput } = await import("../filter.js")
+const { mixedTool, names } = await import("../operations.js")
 
 function run(operations, executeTool) {
   return mixedTool(new Set()).execute("filter", {operations}, undefined, undefined,

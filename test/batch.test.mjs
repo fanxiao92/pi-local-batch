@@ -44,10 +44,11 @@ test("cancellation stops the remaining queue", async () => {
   }, ac.signal), { name: "AbortError" })
   assert.equal(count, 1)
 })
-test("one large file cannot crowd out another result", async () => {
-  const r = await run(["a","b"], async (_, {path}) => ok(path === "a" ? "x".repeat(90000) : "end marker"))
-  assert.match(r.content[0].text, /clipped.*end marker/s)
-  assert.ok(r.content[0].text.length < 17000)
+test("a large read keeps its body and native continuation notice alongside smaller results", async () => {
+  const large = "中😊".repeat(8000) + "\n\n[13 more lines in file. Use offset=42 to continue.]"
+  const r = await run(["a","b","c","d","e","f","g","h"], async (_, {path}) => ok(path === "a" ? large : "end-" + path))
+  assert.ok(r.content[0].text.includes(large))
+  assert.match(r.content[0].text, /end-h$/)
 })
 test("codemode is opt-in and preserves selected tools", async () => {
   const ctx = {ui: { notify() {} }}
